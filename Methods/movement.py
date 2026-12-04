@@ -20,7 +20,7 @@ import math
 import threading
 import time
 
-from vision import Camera
+from Methods.vision import Camera
 
 SIM_API_URL = "https://robotics.dinno.be/api/index.php"
 
