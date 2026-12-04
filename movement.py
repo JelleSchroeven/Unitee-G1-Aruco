@@ -69,6 +69,7 @@ class Robot:
 
 class SimRobot(Robot):
     WALK_MODE = 200
+    LOCK_STAND = 4
 
     def __init__(self, session_code, is_configured=None, api_url=SIM_API_URL):
         from botopia import RemoteSession
@@ -108,6 +109,17 @@ class SimRobot(Robot):
         self.camera.wait_first_frame(timeout, source="simulator camera")
         self.check_running()
 
+    def reset(self, lane="free", settle=2):
+        """Reset the simulator scene (same as pressing R on the page): robot back on its start."""
+        print(f"[SIM] Resetting the simulator (lane '{lane}').", flush=True)
+        self.session.command(reset={"lane": lane})
+        time.sleep(settle)
+
+    def enter_lock_stand(self, settle=1):
+        """FSM 4: stand up and hold still (on the start square the G1 starts sitting)."""
+        if not self.fsm(self.LOCK_STAND, settle=settle):
+            raise RuntimeError("Could not reach lock stand, see the printed state above.")
+
     def enter_walk_mode(self):
         if not self.fsm(self.WALK_MODE, wait_for={200, 500}, settle=2):
             raise RuntimeError("Could not reach walk mode, see the printed state above.")
@@ -129,13 +141,14 @@ class SimRobot(Robot):
                 p = self.pose()
                 d = math.hypot(p["x"] - p0["x"], p["z"] - p0["z"])
                 remaining = meters - d
-                if remaining <= 0.005:
+                if remaining <= 0.02:  # within 2 cm counts as arrived
                     break
                 progress = int(d * 10)
                 if progress > last_progress:
                     print(f"[SIM] Telemetry distance: {d:.2f}/{meters:.1f} m.", flush=True)
                     last_progress = progress
-                v = min(speed, max(0.04, remaining * 0.75))
+                # below ~0.05 m/s the simulated G1 stops stepping, so keep 0.08 minimum
+                v = min(speed, max(0.08, remaining * 0.75))
                 self.set_velocity(vx=v, duration=0.15)
                 time.sleep(0.1)
             else:

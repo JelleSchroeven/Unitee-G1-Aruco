@@ -5,6 +5,7 @@ Movement lives in movement.py, marker actions in aruco_actions.py, detection in 
 """
 import math
 import sys
+import time
 
 sys.path.append(r"C:\Users\Jelle\Desktop\School\Unitee-G1-Arucao\robotSimulatorAPI\python")
 
@@ -13,6 +14,8 @@ from movement import G1Robot, MissionStopped, SimRobot
 
 SESSION = "PMMAWF"  # check the code on the simulator page, it changes per session
 CAMERA_SOURCE = 0  # 0 = simulator, 1 = real G1 access point
+SIM_RESET_LANE = "free"  # simulator only: reset to this lane at start (like pressing R); None = no reset
+SIM_LOCK_STAND_WAIT = 5  # simulator only: seconds in lock stand before the mission starts
 
 
 def mission(robot):
@@ -48,6 +51,12 @@ def main():
     robot = make_robot()
     try:
         robot.wait_until_ready()  # show the live camera before anything moves
+        if isinstance(robot, SimRobot):
+            if SIM_RESET_LANE:
+                robot.reset(SIM_RESET_LANE)
+            robot.enter_lock_stand()
+            print(f"[MAIN] Lock stand; waiting {SIM_LOCK_STAND_WAIT:.0f} s.", flush=True)
+            time.sleep(SIM_LOCK_STAND_WAIT)
         mission(robot)
     except MissionStopped as exc:
         print(f"\n[MAIN] {exc}", flush=True)
