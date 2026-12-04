@@ -16,8 +16,9 @@ ARUCO_ACTIONS = {
     0: {
         "action": "walk_to_marker",
         "forward_speed": 0.12,  # metres per second
-        "turn_speed": 0.2,  # radians per second
-        "center_tolerance": 0.08,
+        "turn_speed": 0.2,  # max turn rate while steering, radians per second
+        "turn_gain": 0.6,  # turn rate per unit of off-centre error (-1 left edge .. +1 right edge)
+        "max_walk_error": 0.5,  # this far off-centre (or more): stop walking, only turn to re-centre
         "stop_width_ratio": 0.12,  # stop while the marker is still small in frame
         "timeout_seconds": 60,
     },
@@ -90,17 +91,20 @@ def scan_for_marker(robot, step_deg=5, pause=1.25, turn_rate=0.25):
 
 
 def velocity_for_marker(observation, cfg):
-    """Walk toward a visible marker while turning to center it in the camera.
+    """Walk toward a visible marker while continuously steering it to the image centre.
 
-    Returns (vx, wz, reached)."""
+    The turn rate is proportional to how far off-centre the marker is (no dead zone),
+    capped at turn_speed. Forward speed drops as the marker drifts off-centre and is
+    zero at max_walk_error, so the robot re-centres before it can walk the marker
+    out of view. Returns (vx, wz, reached)."""
     if observation is None or observation["width_ratio"] >= cfg["stop_width_ratio"]:
         return 0.0, 0.0, observation is not None
 
     center_error = observation["center_error"]
-    if abs(center_error) > cfg["center_tolerance"]:
-        yaw_rate = math.copysign(cfg["turn_speed"], -center_error)
-        return cfg["forward_speed"], yaw_rate, False
-    return cfg["forward_speed"], 0.0, False
+    turn_speed = cfg["turn_speed"]
+    yaw_rate = max(-turn_speed, min(turn_speed, -cfg["turn_gain"] * center_error))
+    walk_scale = max(0.0, 1.0 - abs(center_error) / cfg["max_walk_error"])
+    return cfg["forward_speed"] * walk_scale, yaw_rate, False
 
 
 def reacquisition_velocity(observation, cfg):
@@ -120,6 +124,7 @@ def walk_to_marker(robot, marker_id, cfg, observation):
     was_visible = True
     last_command = None
     last_command_at = 0.0
+    last_print_at = 0.0
     try:
         while True:
             robot.check_running()
@@ -156,7 +161,8 @@ def walk_to_marker(robot, marker_id, cfg, observation):
 
             if command != last_command or (command != (0.0, 0.0) and now - last_command_at >= 0.15):
                 robot.set_velocity(vx=command[0], wz=command[1], duration=0.3)
-                if command != last_command:
+                if now - last_print_at >= 1.0:  # steering changes every frame; log once a second
+                    last_print_at = now
                     print(
                         f"[ARUCO] Marker {marker_id} command: "
                         f"forward={command[0]:.2f} m/s, turn={command[1]:.2f} rad/s",
