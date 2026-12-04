@@ -9,20 +9,33 @@ except ImportError:
     sys.exit("ArUco detection needs OpenCV contrib: pip install opencv-contrib-python")
 
 WINDOW_NAME = "ArUco camera (press Q to close)"
+DETECT_SCALE = 2
 
 
 def make_detector():
     dictionary = aruco.getPredefinedDictionary(aruco.DICT_4X4_50)
-    return aruco.ArucoDetector(dictionary, aruco.DetectorParameters())
+    params = aruco.DetectorParameters()
+    # More sensitive than the defaults, so small (far away) markers are still found:
+    # the defaults miss marker 0 at ~25 px wide from the simulator's start square.
+    params.minMarkerPerimeterRate = 0.01
+    params.adaptiveThreshWinSizeMin = 3
+    params.adaptiveThreshWinSizeMax = 33
+    params.adaptiveThreshWinSizeStep = 4
+    params.cornerRefinementMethod = aruco.CORNER_REFINE_SUBPIX  # steadier corners for skew
+    return aruco.ArucoDetector(dictionary, params)
 
 
 def process_camera_frame(frame, detector, previous_ids, is_configured):
     """Draw marker outlines and IDs, print newly visible markers, and show the frame.
 
-    Returns ({marker_id: {"center_error", "width_ratio"}}, quit_requested).
+    Returns ({marker_id: {"center_error", "width_ratio", "size_ratio", "skew"}}, quit_requested).
     """
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    corners, ids, _ = detector.detectMarkers(gray)
+    # Detect on a 2x enlarged image: far-away markers (~25 px) are missed at normal size
+    # but found every frame when enlarged. Corners are scaled back to frame pixels.
+    enlarged = cv2.resize(gray, None, fx=DETECT_SCALE, fy=DETECT_SCALE, interpolation=cv2.INTER_CUBIC)
+    corners, ids, _ = detector.detectMarkers(enlarged)
+    corners = tuple(c / DETECT_SCALE for c in corners)
     current_ids = set() if ids is None else {int(marker_id) for marker_id in ids.flatten()}
     for marker_id in sorted(current_ids - previous_ids):
         print(
@@ -52,11 +65,21 @@ def process_camera_frame(frame, detector, previous_ids, is_configured):
                 2,
                 cv2.LINE_AA,
             )
+            # ArUco corner order: top-left, top-right, bottom-right, bottom-left
+            precise = marker_corners.reshape(4, 2).astype("float64")
+            left_height = float(((precise[3] - precise[0]) ** 2).sum() ** 0.5)
+            right_height = float(((precise[2] - precise[1]) ** 2).sum() ** 0.5)
             observations[marker_id] = {
                 # -1 = marker at the left edge, 0 = centred, +1 = right edge
                 "center_error": (float(points[:, 0].mean()) - width / 2) / (width / 2),
                 # marker width as a fraction of the frame width (bigger = closer)
                 "width_ratio": float(points[:, 0].max() - points[:, 0].min()) / width,
+                # tallest side / frame width: same as width_ratio when the marker faces the
+                # camera, but does not shrink when the marker is turned (better distance cue)
+                "size_ratio": max(left_height, right_height) / width,
+                # 0 = marker parallel to the camera; < 0 = its left side is farther away
+                # (marker faces the robot's left), > 0 = its right side is farther away
+                "skew": (left_height - right_height) / max(left_height + right_height, 1e-6),
             }
 
     cv2.imshow(WINDOW_NAME, frame)

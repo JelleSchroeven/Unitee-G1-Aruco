@@ -45,10 +45,14 @@ class Robot:
     def wait_until_ready(self, timeout=15):
         raise NotImplementedError
 
-    def enter_walk_mode(self):
+    def enter_lock_stand(self):
         raise NotImplementedError
 
-    def set_velocity(self, vx=0.0, wz=0.0, duration=0.3):
+    def enter_walk_mode(self, mode=None):
+        raise NotImplementedError
+
+    def set_velocity(self, vx=0.0, wz=0.0, duration=0.3, vy=0.0):
+        """vx forward m/s, wz turn rad/s (+ = left), vy sideways m/s (+ = left)."""
         raise NotImplementedError
 
     def stop(self):
@@ -112,7 +116,18 @@ class SimRobot(Robot):
     def reset(self, lane="free", settle=2):
         """Reset the simulator scene (same as pressing R on the page): robot back on its start."""
         print(f"[SIM] Resetting the simulator (lane '{lane}').", flush=True)
+        before = self.session.state()["obs"].get("t", 0.0)
         self.session.command(reset={"lane": lane})
+        # Wait until the page has really reset (its clock `t` restarts), otherwise the
+        # next FSM check can still read the state from before the reset.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            time.sleep(0.3)
+            t = self.session.state()["obs"].get("t", 0.0)
+            if t < before or t < 1.0:
+                break
+        else:
+            print("[SIM] WARNING: could not confirm the reset (simulator clock did not restart).")
         time.sleep(settle)
 
     def enter_lock_stand(self, settle=1):
@@ -120,8 +135,8 @@ class SimRobot(Robot):
         if not self.fsm(self.LOCK_STAND, settle=settle):
             raise RuntimeError("Could not reach lock stand, see the printed state above.")
 
-    def enter_walk_mode(self):
-        if not self.fsm(self.WALK_MODE, wait_for={200, 500}, settle=2):
+    def enter_walk_mode(self, mode=None):
+        if not self.fsm(mode or self.WALK_MODE, wait_for={200, 500}, settle=2):
             raise RuntimeError("Could not reach walk mode, see the printed state above.")
 
     def set_velocity(self, vx=0.0, wz=0.0, duration=0.3, vy=0.0):
@@ -228,10 +243,12 @@ class G1Robot(Robot):
     the public methods are ordinary blocking calls."""
 
     WALK_MODE = 500
+    LOCK_STAND = 4
     # The G1 is driven with wireless-controller stick values (-1..1), not m/s.
     # set_velocity divides by these to get the stick value. 1.0 keeps the old
     # behaviour (vx is sent as-is); calibrate them once you know the real speeds.
     MAX_VX = 1.0
+    MAX_VY = 1.0
     MAX_WZ = 1.0
 
     def __init__(self, is_configured=None):
@@ -308,13 +325,15 @@ class G1Robot(Robot):
             if not self._closing:
                 self.camera.fail(f"G1 camera stream failed: {exc}")
 
-    def _publish_joystick(self, vx, wz):
+    def _publish_joystick(self, vx, wz, vy=0.0):
+        # Stick convention: ly + = forward, lx + = step right, rx + = turn right.
+        # Our vy / wz are + = left, so both are negated.
         self.conn.datachannel.pub_sub.publish_without_callback(
             "rt/wirelesscontroller",
             {
-                "lx": 0.0,
+                "lx": max(-1.0, min(1.0, -vy / self.MAX_VY)),
                 "ly": max(-1.0, min(1.0, vx / self.MAX_VX)),
-                "rx": max(-1.0, min(1.0, wz / self.MAX_WZ)),
+                "rx": max(-1.0, min(1.0, -wz / self.MAX_WZ)),
                 "ry": 0.0,
                 "keys": 0,
             },
@@ -472,23 +491,32 @@ class G1Robot(Robot):
             raise RuntimeError(error)
         self.check_running()
 
-    def enter_walk_mode(self):
-        print("[WEBRTC] Switching G1 to walk mode.", flush=True)
+    def _send_fsm(self, mode, settle, check=True):
         self._run(
             self.conn.datachannel.pub_sub.publish_request_new(
                 "rt/api/sport/request",
-                {"api_id": 7101, "parameter": {"data": self.WALK_MODE}},
+                {"api_id": 7101, "parameter": {"data": mode}},
             ),
             timeout=10,
         )
-        time.sleep(2)
-        self.check_running()
+        time.sleep(settle)
+        if check:
+            self.check_running()
 
-    def set_velocity(self, vx=0.0, wz=0.0, duration=0.3):
+    def enter_lock_stand(self, settle=1):
+        print("[WEBRTC] Switching G1 to lock stand (FSM 4).", flush=True)
+        self._send_fsm(self.LOCK_STAND, settle, check=False)  # also used when shutting down
+
+    def enter_walk_mode(self, mode=None):
+        mode = mode or self.WALK_MODE
+        print(f"[WEBRTC] Switching G1 to walk mode (FSM {mode}).", flush=True)
+        self._send_fsm(mode, 2)
+
+    def set_velocity(self, vx=0.0, wz=0.0, duration=0.3, vy=0.0):
         # The joystick topic has no duration: the robot keeps the last stick value,
         # so callers must keep re-sending (or send 0) themselves.
         del duration
-        self._call(self._publish_joystick, vx, wz)
+        self._call(self._publish_joystick, vx, wz, vy)
 
     def walk_distance(self, meters, speed=0.25):
         with self._lock:
