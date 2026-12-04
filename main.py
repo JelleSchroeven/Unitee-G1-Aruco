@@ -1,8 +1,7 @@
 """Start file: run `python main.py`.
 
 Edit SESSION / CAMERA_SOURCE below, and change mission() to change what the G1 does.
-Movement lives in Methods/movement.py, detection in Methods/vision.py,
-marker actions in aruco_actions.py.
+Movement lives in movement.py, marker actions in aruco_actions.py, detection in vision.py.
 """
 import math
 import sys
@@ -13,7 +12,7 @@ sys.path.append(r"C:\Users\Jelle\Desktop\School\Unitee-G1-Arucao\robotSimulatorA
 from aruco_actions import is_configured, run_action, scan_for_marker
 from Methods.movement import G1Robot, MissionStopped, SimRobot
 
-SESSION = "PMMAWF"  # check the code on the simulator page, it changes per session
+SESSION = "E3CYOF"  # check the code on the simulator page, it changes per session
 CAMERA_SOURCE = 0  # 0 = simulator, 1 = real G1 access point
 SIM_RESET_LANE = "free"  # simulator only: reset to this lane at start (like pressing R); None = no reset
 SIM_LOCK_STAND_WAIT = 5  # simulator only: seconds in lock stand before the mission starts
